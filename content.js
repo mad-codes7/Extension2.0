@@ -1,13 +1,31 @@
 (() => {
 if(window.top!==window || globalThis.__netacadAssistant)return;
 globalThis.__netacadAssistant=true;
-let active=false,observer=null,timer=null,panel=null,lastUrl="",count=0;
+let auto=false,lastStudy="",pending=false,active=false,observer=null,timer=null,panel=null,lastUrl="",count=0;
 const safeUrl=value=>{try{const u=new URL(value,location.href);return u.protocol==="https:"&&(u.hostname==="netacad.com"||u.hostname.endsWith(".netacad.com"));}catch{return false;}};
 const visible=e=>e.getClientRects().length>0&&!e.closest("[hidden],[aria-hidden=true]");
 function collect(){const entries=[];const seen=new Set();for(const e of document.querySelectorAll("a[href]")){if(!visible(e)||!safeUrl(e.href))continue;const label=(e.innerText||e.getAttribute("aria-label")||"").trim();if(!label||label.length>180||!/module|chapter|lesson|topic|activity|quiz|exam|lab|assessment|practice|knowledge check|^\d+\.\d+/i.test(label))continue;if(seen.has(e.href))continue;seen.add(e.href);entries.push({label,href:e.href});}return{course:document.querySelector("h1")?.innerText||document.title,entries:entries.slice(0,150),progress:[...document.querySelectorAll("[role=progressbar],progress")].filter(visible).map(e=>e.getAttribute("aria-valuenow")??e.value??e.textContent).slice(0,20),frames:document.querySelectorAll("iframe").length};}
 function makePanel(){if(panel?.isConnected)return;panel=document.createElement("div");panel.id="na-assistant-root";const shadow=panel.attachShadow({mode:"open"});const style=document.createElement("style");style.textContent=":host{position:fixed;right:16px;bottom:16px;z-index:2147483647;font:13px system-ui;color:#e5e7eb}section{width:280px;max-width:85vw;background:#111827;border:1px solid #475569;border-radius:12px;padding:14px;box-shadow:0 8px 28px #0006}header{display:flex;justify-content:space-between;align-items:center}button{font:inherit;color:#fff;background:#166534;border:0;border-radius:5px;padding:7px;cursor:pointer}p{overflow-wrap:anywhere}a{display:block;color:#93c5fd;margin:6px 0}nav{max-height:180px;overflow:auto}";shadow.append(style);const section=document.createElement("section");const header=document.createElement("header");const title=document.createElement("strong");title.textContent="NetAcad Assistant";const stop=document.createElement("button");stop.textContent="Stop";stop.onclick=()=>halt();header.append(title,stop);const status=document.createElement("p");status.id="status";status.setAttribute("role","status");const nav=document.createElement("nav");section.append(header,status,nav);shadow.append(section);document.documentElement.append(panel);}
 function refresh(){if(!active)return;makePanel();const data=collect();if(lastUrl!==location.href){lastUrl=location.href;count++;}const s=panel.shadowRoot.querySelector("#status");const message=data.course+" • "+data.entries.length+" visible links • "+count+" page(s) observed"+(data.frames?" • Embedded content may require separate inspection":"")+(data.progress.length?" • Reported progress: "+data.progress.join(", "):"");if(s.textContent!==message)s.textContent=message;const nav=panel.shadowRoot.querySelector("nav");const signature=JSON.stringify(data.entries);if(nav.dataset.signature!==signature){nav.dataset.signature=signature;nav.replaceChildren();for(const item of data.entries){const a=document.createElement("a");a.href=item.href;a.textContent=item.label;nav.append(a);}}}
 function start(){if(active)return;active=true;refresh();observer=new MutationObserver(()=>{clearTimeout(timer);timer=setTimeout(refresh,250);});observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["aria-valuenow","hidden","href"]});window.addEventListener("popstate",refresh);}
-function halt(){active=false;observer?.disconnect();clearTimeout(timer);window.removeEventListener("popstate",refresh);panel?.remove();panel=null;}
-chrome.runtime.onMessage.addListener((msg,sender,reply)=>{if(sender.id!==chrome.runtime.id)return;if(msg?.type==="na-start"){start();reply({ok:true});}else if(msg?.type==="na-stop"){halt();reply({ok:true});}else if(msg?.type==="na-scan"){reply({ok:true,data:collect()});}});
+function halt(){auto=false;chrome.runtime.sendMessage({type:"assist-disable"}).catch(()=>{});active=false;observer?.disconnect();clearTimeout(timer);window.removeEventListener("popstate",refresh);panel?.remove();panel=null;}
+chrome.runtime.onMessage.addListener((msg,sender,reply)=>{if(sender.id!==chrome.runtime.id)return;if(msg?.type==="na-auto"){auto=true;start();study();reply({ok:true});}else if(msg?.type==="na-start"){start();reply({ok:true});}else if(msg?.type==="na-stop"){halt();reply({ok:true});}else if(msg?.type==="na-scan"){reply({ok:true,data:collect()});}});
+
+async function study(){
+ if(!auto||pending||!active)return;
+ const root=document.querySelector("main,[role=main],article");
+ const title=(root?.querySelector("h1,h2")?.innerText||document.title).trim();
+ const body=root?.innerText||"";
+ const assessment=/\b(exam|assessment|quiz|knowledge check|graded|test|question|submit|practice exercise)\b/i;
+ const controls=root?.querySelector("input,select,textarea,[role=radio],[role=checkbox],iframe")||document.querySelector("iframe");
+ if(!root||controls||assessment.test(title)||assessment.test(body)||!(/\boptional\b/i.test(title)&&/\b(reading|lesson|study|material)\b/i.test(title))){
+  auto=false;chrome.runtime.sendMessage({type:"assist-disable"}).catch(()=>{});showStudy("Auto Assist paused: this page is not clearly identified as optional study material. Continue manually.");return;
+ }
+ const material=body.trim().slice(0,6000);if(material.length<40||material===lastStudy)return;
+ lastStudy=material;pending=true;showStudy("Generating study explanation…");
+ try{const result=await chrome.runtime.sendMessage({type:"assist-study",material});if(auto)showStudy(result?.ok?String(result.data):String(result?.error||"AI request failed"));if(!result?.ok)auto=false;}catch(e){if(auto)showStudy(e.message);auto=false;}finally{pending=false;}
+}
+function showStudy(value){if(!panel?.isConnected)return;const section=panel.shadowRoot.querySelector("section");let out=section.querySelector("#study");if(!out){out=document.createElement("p");out.id="study";out.style.maxHeight="180px";out.style.overflow="auto";out.style.whiteSpace="pre-wrap";section.append(out);}out.textContent=value;}
+const oldRefresh=refresh;refresh=function(){oldRefresh();if(auto)study();};
+chrome.runtime.sendMessage({type:"assist-status"}).then(r=>{if(r?.enabled){auto=true;start();}}).catch(()=>{});
 })();
