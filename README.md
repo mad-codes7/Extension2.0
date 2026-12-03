@@ -13,3 +13,6 @@ API keys are stored locally in trusted extension contexts. Manually entered stud
 
 ## Limitations
 Scanning is heuristic and top-frame only. Embedded frames, custom widgets, mandatory/optional classification, and Packet Tracer are not supported or verified. Live browser and provider testing are required before claiming universal compatibility.
+
+## Live monitor (v1.1)
+Start live monitor from the popup to display visible activity links and reported progress as the current page changes. Stop from the overlay or popup. The monitor observes the top-level page and does not survive a full navigation unless restarted. It does not submit answers, change completion records, or claim completion. Embedded frames and live course compatibility remain unverified.
